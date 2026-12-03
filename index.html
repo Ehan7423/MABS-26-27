@@ -555,7 +555,7 @@ body.viewer .game-card .game-actions {display:none!important}
       db=latest;window.dispatchEvent(new CustomEvent('squash-roster-updated'));
     }}catch(_e){}
   });
-  window.squashOfflineDebug={snapshot:()=>COPY(db),api:(path,method='GET',p={})=>route(path,method,p),storageOK,applyLatestRoster};
+  window.squashOfflineDebug={snapshot:()=>COPY(db),setState:(incoming)=>{db=COPY(incoming);if(!Array.isArray(db.deleted_match_sources))db.deleted_match_sources=[];},api:(path,method='GET',p={})=>route(path,method,p),storageOK,applyLatestRoster};
   if(!storageOK)document.addEventListener('DOMContentLoaded',()=>alert('Warning: Your browser is not allowing local storage. Records may not be saved. Please enable local website data or use the server version.'));
 })();
 </script><script>/* MILTON SQUASH — Supabase shared data adapter. Public publishable key only, NEVER service-role secrets. */
@@ -633,6 +633,7 @@ async function remoteState(){
  const state=p && Array.isArray(p.players) && Array.isArray(p.matches) && Array.isArray(p.games) && Array.isArray(p.courts)?p:null;
  if(state){
    localStorage.setItem(LOCAL_KEY,JSON.stringify(state));
+   window.squashOfflineDebug?.setState?.(state);
  } else {
    localStorage.removeItem(LOCAL_KEY);
  }
