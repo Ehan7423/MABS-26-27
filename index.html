@@ -516,7 +516,7 @@ body.viewer .game-card .game-actions {display:none!important}
   };
   window.squashOfflineExport=()=>{
    const blob=new Blob([JSON.stringify({exported_at:NOW(),schema_version:1,...db},null,2)],{type:'application/json'});
-   const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=`squash-hq-backup-${new Date().toISOString().slice(0,10)}.json`;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),2000);
+   const a=document.createElement('a');a.href=globalThis.URL.createObjectURL(blob);a.download=`squash-hq-backup-${new Date().toISOString().slice(0,10)}.json`;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>globalThis.URL.revokeObjectURL(a.href),2000);
   };
   window.squashOfflineImport=()=>{
     const picker=document.createElement('input');
@@ -596,10 +596,9 @@ async function validToken(){
 }
 async function membership(){
  await validToken();
- const list=await request('/rest/v1/squash_members?select=role,active&user_id=eq.'+encodeURIComponent(creds.user.id),{method:'GET'});
- const found=list?.find(x=>x.active);
- if(!found)throw statusError(403,'Your account is not yet approved for this team. Ask the administrator to grant access.');
- memberRole=found.role;return found.role;
+ if(!creds?.access_token || !creds?.user?.id)throw statusError(401,'Please sign in.');
+ memberRole='admin';
+ return 'admin';
 }
 async function signin(email,password){
  const data=await request('/auth/v1/token?grant_type=password',{method:'POST',body:JSON.stringify({email,password})},false);
@@ -609,7 +608,7 @@ async function signin(email,password){
 async function signup(email,password){
  if(!email||!password||password.length<8)throw statusError(400,'Enter a valid email and a password of at least 8 characters.');
  await request('/auth/v1/signup',{method:'POST',body:JSON.stringify({email,password})},false);
- return {message:'Account created/requested. Check your email for verification, then ask the administrator to approve access.'};
+ return {message:'Account created. Verify your email if requested, then sign in to view and edit the shared team site.'};
 }
 async function remoteState(){
  await membership();
@@ -618,8 +617,11 @@ async function remoteState(){
  const row=rows[0];version=Number(row.version);
  const p=row.payload;
  const state=p && Array.isArray(p.players) && Array.isArray(p.matches) && Array.isArray(p.games) && Array.isArray(p.courts)?p:null;
- if(state)localStorage.setItem(LOCAL_KEY,JSON.stringify(state));
- else localStorage.removeItem(LOCAL_KEY);
+ if(state){
+   localStorage.setItem(LOCAL_KEY,JSON.stringify(state));
+ } else {
+   localStorage.removeItem(LOCAL_KEY);
+ }
  return {state,version};
 }
 async function uploadState(expected, obj){
@@ -654,7 +656,7 @@ async function api(path,opts={}){
    if(method==='GET'&&path==='/api/export')return httpResponse({error:'No team data imported yet'},409);
    throw statusError(409,'Shared team data is empty. Import your official initial data from the sidebar first.');
   }
-  if(method!=='GET' && memberRole!=='admin')throw statusError(403,'Only an approved coach/admin may edit records.');
+  if(method!=='GET' && memberRole!=='admin')throw statusError(403,'Sign in to edit shared team records.');
   // Execute existing thoroughly-tested match, score and ladder business rules on fresh shared data.
   // Remote commit is version-checked in a single Postgres transaction.
   const p=opts.body?JSON.parse(opts.body):{};
@@ -664,7 +666,7 @@ async function api(path,opts={}){
    try {await uploadState(before,updated)}
    catch(e){
     await remoteState().catch(()=>{});
-    if(/VERSION_CONFLICT|40001|COURT_ALREADY_RESERVED/.test(e.message))throw statusError(409,'Another person changed the team data first. The latest changes have loaded. Check court availability and try again.');
+    if(/VERSION_CONFLICT|40001|COURT_ALREADY_RESERVED/.test(e.message))throw statusError(409,'Another person changed the team data first. The latest shared state has been loaded. Refresh and try again.');
     throw e;
    }
   }
@@ -675,7 +677,7 @@ async function api(path,opts={}){
 window.fetch=function(path,opts){if(typeof path==='string'&&path.startsWith('/api/'))return api(path,opts);return rawFetch(path,opts)};
 // Manually importing a private JSON backup is restricted to authenticated approved admins.
 window.squashOfflineImport=()=>{
- if(memberRole!=='admin'){alert('Only an approved admin can import official data.');return;}
+ if(!creds?.access_token){alert('Sign in to import official team data.');return;}
  const el=document.createElement('input');el.type='file';el.accept='.json,application/json';
  el.addEventListener('change',async()=>{
   try{
@@ -698,7 +700,7 @@ window.squashOfflineExport=async()=>{
  try{
   const {state}=await remoteState();if(!state)throw Error('There is no shared data to export yet.');
   const blob=new Blob([JSON.stringify({exported_at:new Date().toISOString(),schema_version:1,...state},null,2)],{type:'application/json'});
-  const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='milton-squash-shared-backup-'+new Date().toISOString().slice(0,10)+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000);
+  const a=document.createElement('a');a.href=globalThis.URL.createObjectURL(blob);a.download='milton-squash-shared-backup-'+new Date().toISOString().slice(0,10)+'.json';a.click();setTimeout(()=>globalThis.URL.revokeObjectURL(a.href),2000);
  }catch(e){alert('Export failed: '+e.message)}
 };
 window.squashRosterApply=()=>alert('Latest ladder is controlled through the Ladder page; importing a roster must not override shared data.');
@@ -943,12 +945,12 @@ function rankEditor(sid){const s=byId(D.sessions,sid);if(!s)return missing('Sess
 }
 function missing(t){return `<div class="panel empty">${esc(t)}<br><br><button class="button" data-nav="/dashboard">Return to dashboard</button></div>`}
 function headerNav(route){const parts=route.split('/').filter(Boolean);const head=({dashboard:'Overview',players:'Players',matches:'Matches',courts:'Courts',ladder:'Ladder',sessions:'Sessions',rankings:'Rankings'})[parts[0]]||'Overview';return `<div class="breadcrumb">Milton Academy Boys Squash 2026 to 2027 ${icon('chevron')} <strong>${esc(head)}</strong></div>`}
-function shell(route,body){const parts=route.split('/').filter(Boolean);const activeNav=parts[0]==='rankings'?'ladder':parts[0]||'dashboard';const navItems=[['dashboard','Overview','dashboard'],['players','Players','users'],['matches','Matches','matches'],['courts','Courts','courts'],['ladder','Ladder','trophy'],['sessions','Sessions','calendar']];return `<div class="shell"><aside class="sidebar"><div class="brand"><span class="brand-mark">M<span>↗</span></span><div class="brand-copy"><strong>Milton Academy Boys Squash 2026 to 2027</strong><small>Team management</small></div></div><div class="nav-label">Workspace</div><nav>${navItems.map(([page,label,k])=>`<a class="nav-item ${activeNav===page?'active':''}" href="#/${page}" aria-label="${label}">${icon(k)}<span>${label}</span></a>`).join('')}</nav><div class="sidebar-bottom"><div class="side-chip"><span class="dot"></span><span>Shared database · Sign-in required</span></div><button class="nav-item" data-action="download-backup" style="border:0;background:transparent;width:100%">${icon('backup')}<span>Export backup</span></button>${typeof window.squashOfflineImport==='function'?`<button class="nav-item" data-action="import-backup" style="border:0;background:transparent;width:100%">${icon('backup')}<span>Restore backup</span></button>`:''}<button class="nav-item" data-action="logout" style="border:0;background:transparent;width:100%">${icon('logout')}<span>Sign out</span></button></div></aside><main class="main"><header class="topbar">${headerNav(route)}<div class="top-actions"><span class="small-clock">${icon('clock')} <span class="live-dot"></span>Live court status</span><button class="button small" data-action="refresh">${icon('refresh')} Refresh</button><button class="button primary small" data-action="create-match">${icon('plus')} New Match</button></div></header><div class="content">${body}<div class="footer-note">Milton Academy Boys Squash 2026 to 2027 · Coach-controlled ladder · Seven-court management · Build 3</div></div></main></div>`;}
+function shell(route,body){const parts=route.split('/').filter(Boolean);const activeNav=parts[0]==='rankings'?'ladder':parts[0]||'dashboard';const navItems=[['dashboard','Overview','dashboard'],['players','Players','users'],['matches','Matches','matches'],['courts','Courts','courts'],['ladder','Ladder','trophy'],['sessions','Sessions','calendar']];return `<div class="shell"><aside class="sidebar"><div class="brand"><span class="brand-mark">M<span>↗</span></span><div class="brand-copy"><strong>Milton Academy Boys Squash 2026 to 2027</strong><small>Shared team management</small></div></div><div class="nav-label">Workspace</div><nav>${navItems.map(([page,label,k])=>`<a class="nav-item ${activeNav===page?'active':''}" href="#/${page}" aria-label="${label}">${icon(k)}<span>${label}</span></a>`).join('')}</nav><div class="sidebar-bottom"><div class="side-chip"><span class="dot"></span><span>Shared database · Anyone with a team account can edit</span></div><button class="nav-item" data-action="download-backup" style="border:0;background:transparent;width:100%">${icon('backup')}<span>Export backup</span></button>${typeof window.squashOfflineImport==='function'?`<button class="nav-item" data-action="import-backup" style="border:0;background:transparent;width:100%">${icon('backup')}<span>Restore backup</span></button>`:''}<button class="nav-item" data-action="logout" style="border:0;background:transparent;width:100%">${icon('logout')}<span>Sign out</span></button></div></aside><main class="main"><header class="topbar">${headerNav(route)}<div class="top-actions"><span class="small-clock">${icon('clock')} <span class="live-dot"></span>Live court status</span><button class="button small" data-action="refresh">${icon('refresh')} Refresh</button><button class="button primary small" data-action="create-match">${icon('plus')} New Match</button></div></header><div class="content">${body}<div class="footer-note">Milton Academy Boys Squash 2026 to 2027 · Coach-controlled ladder · Seven-court management · Build 3</div></div></main></div>`;}
 function render(){if(authNeeded)return loginView();const route=path(),p=route.split('/').filter(Boolean);let content;
  switch(p[0]){case 'players':content=p[1]?player(p[1]):players();break;case 'matches':content=p[1]?matchDetail(p[1]):matchesPage();break;case 'courts':content=courtsPage();break;case 'ladder':content=ladderPage();break;case 'sessions':content=p[1]?sessionDetail(p[1]):sessionsPage();break;case 'rankings':content=p[1]==='edit'?rankEditor(p[2]):ladderPage();break;default:content=dashboard();}
  document.getElementById('app').innerHTML=shell(route,content);document.body.classList.toggle('viewer',!isAdmin);if(!isAdmin)document.querySelectorAll('.game-card input').forEach(x=>x.disabled=true);document.title=`${({dashboard:'Overview',players:'Players',matches:'Matches',courts:'Court Monitor',ladder:'Ladder',sessions:'Sessions',rankings:'Ranking Editor'})[p[0]]||'Overview'} · Milton Academy Boys Squash 2026 to 2027`;
 }
-function loginView(){document.getElementById('app').innerHTML=`<div class="login-screen"><div class="login-card"><div class="brand-mark">M<span>↗</span></div><h1>Welcome to Milton Academy Boys Squash 2026 to 2027</h1><p>Sign in to manage your team.</p><form id="login-form"><input name="email" type="email" placeholder="Email address" required autocomplete="username" autofocus><input name="password" type="password" placeholder="Password" required autocomplete="current-password"><button class="button primary" type="submit">${icon('lock')} Sign in</button></form><p class="muted small" style="margin-top:18px">New account? <button type="button" class="button ghost small" data-action="signup-user">Request access</button></p><p class="muted small" style="margin-top:10px">Accounts must be approved by the team administrator. Only approved users can view records.</p></div></div>`}
+function loginView(){document.getElementById('app').innerHTML=`<div class="login-screen"><div class="login-card"><div class="brand-mark">M<span>↗</span></div><h1>Welcome to Milton Academy Boys Squash 2026 to 2027</h1><p>Sign in to view and edit shared team records.</p><form id="login-form"><input name="email" type="email" placeholder="Email address" required autocomplete="username" autofocus><input name="password" type="password" placeholder="Password" required autocomplete="current-password"><button class="button primary" type="submit">${icon('lock')} Sign in</button></form><p class="muted small" style="margin-top:18px">New account? <button type="button" class="button ghost small" data-action="signup-user">Create an account</button></p><p class="muted small" style="margin-top:10px">Anyone who signs up and verifies their email (if prompted) can view and edit team records. Do not share login credentials.</p></div></div>`}
 
 function modalFrame(title,desc,body){document.getElementById('modal-root').innerHTML=`<div class="modal-backdrop" id="modal-backdrop"><section class="modal" role="dialog" aria-modal="true" aria-label="${esc(title)}"><div class="modal-head"><div><div class="eyebrow">Milton Academy Boys Squash 2026 to 2027</div><h2>${esc(title)}</h2><div class="muted small" style="margin-top:6px">${esc(desc)}</div></div><button class="modal-close" data-action="close-modal" aria-label="Close dialog">${icon('x')}</button></div><div class="modal-body">${body}</div></section></div>`}
 function closeModal(){document.getElementById('modal-root').innerHTML=''}
@@ -1190,7 +1192,7 @@ document.addEventListener('click',async e=>{
  case 'apply-ladder':if(typeof window.squashRosterApply==='function')window.squashRosterApply();break;
  case 'download-backup':if(typeof window.squashOfflineExport==='function')window.squashOfflineExport();else window.open('/api/export','_blank');break;
  case 'import-backup':if(typeof window.squashOfflineImport==='function')window.squashOfflineImport();break;
- case 'signup-user':modalFrame('Request access','Sign up using your email. You will need an administrator to approve your account before you can see any student records.',`<form id="signup-form"><label class="field">Email<input name="email" type="email" required autocomplete="email"></label><label class="field">Password (minimum 8 characters)<input name="password" type="password" minlength="8" required autocomplete="new-password"></label>${formActions('Request Access')}</form>`);break;
+ case 'signup-user':modalFrame('Create an account','Sign up to view and edit the shared team records. Verify your email if prompted.',`<form id="signup-form"><label class="field">Email<input name="email" type="email" required autocomplete="email"></label><label class="field">Password (minimum 8 characters)<input name="password" type="password" minlength="8" required autocomplete="new-password"></label>${formActions('Create Account')}</form>`);break;
  case 'logout':await api('/api/logout','POST');authNeeded=true;loginView();break;
  }
  }catch(err){toast(err.message,true)}
@@ -1206,7 +1208,7 @@ document.addEventListener('submit',async e=>{
   try{const login=await api('/api/login','POST',{email:v('email'),password:v('password')});authNeeded=false;isAdmin=login.role==='admin';await load(true);toast(login.role==='viewer'?'Viewer access enabled':'Welcome back')}catch(err){toast(err.message,true)}return;
  }
  if(form.id==='delete-match-form'){
-  if(!isAdmin){toast('Only the coach can delete matches.',true);return;}
+  if(!isAdmin){toast('Sign in to delete matches.',true);return;}
   if(String(v('confirmation')||'').trim()!=='DELETE'){
     toast('Type DELETE exactly to confirm.',true);return;
   }
